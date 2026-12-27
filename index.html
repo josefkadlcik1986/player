@@ -1,0 +1,122 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#000000"><title>Orange Deck player</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#000;overflow:hidden;color:#f6eee6;font:15px system-ui,sans-serif;color-scheme:dark}
+#app{position:fixed;left:0;top:0;width:100vw;height:100dvh;display:flex;flex-direction:column;background:#000;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+#app.rot{width:100dvh;height:100vw;left:100vw;transform-origin:0 0;transform:rotate(90deg);padding:0}
+button,input{font:inherit;color:inherit}
+button{background:#1d1712;border:1px solid #3a2a1c;border-radius:10px;min-height:44px;flex:1;font-weight:600;touch-action:manipulation}
+button:active,button.on{background:#ff7a1a;color:#000}
+:focus-visible{outline:2px solid #ffb066}
+.row{display:flex;gap:6px}
+#top{padding:6px}#url{flex:1;min-width:0;background:#15110d;border:1px solid #3a2a1c;border-radius:10px;padding:0 12px}
+#top button{flex:0 0 64px}
+#main{flex:1;min-height:0;display:flex;flex-direction:column}
+#stage{flex:1;min-height:0;position:relative}
+#stage iframe,#stage video{position:absolute;inset:0;width:100%;height:100%;border:0;object-fit:contain}
+#msg{position:absolute;inset:0;display:grid;place-content:center;text-align:center;padding:20px;color:#b9a391;background:#000;z-index:1}
+#tap{position:absolute;inset:0;display:none;z-index:2}
+#ctl{display:flex;flex-direction:column;gap:6px;padding:6px;overflow:auto}
+.wide #main{flex-direction:row}.wide #ctl{width:340px;justify-content:center;justify-content:safe center}
+.clean #top,.clean #ctl{display:none}.clean #tap{display:block}
+.back button{min-height:60px;font-size:22px;color:#ff9a45;border-color:#ff7a1a}
+.back button:active{color:#000}
+#seek{width:100%;accent-color:#ff7a1a;height:28px}
+.t{display:flex;justify-content:space-between;font-variant-numeric:tabular-nums;color:#b9a391}
+#jog{position:relative;height:64px;flex:none;border-radius:12px;border:1px solid #ff7a1a;touch-action:none;cursor:ew-resize;background:repeating-linear-gradient(90deg,#8a5a33 0 1px,transparent 1px 5%) center/100% 40% no-repeat,#15110d}
+#jog:before{content:"";position:absolute;left:50%;top:0;bottom:0;width:2px;background:#ff7a1a}
+#knob{position:absolute;left:50%;top:8px;bottom:8px;width:26px;margin-left:-13px;border-radius:8px;background:#ff7a1a}
+#off{position:absolute;left:8px;top:4px;color:#ffb066;font-weight:700}
+#spd button{padding:0;font-size:13px}
+#vol{flex:2;accent-color:#ff7a1a;min-width:0}
+</style></head><body>
+<div id="app">
+<div id="top" class="row"><input id="url" type="url" placeholder="Paste a YouTube or video link" aria-label="Video link"><button id="load">Load</button></div>
+<div id="main">
+<div id="stage"><div id="msg">Paste a link above and press Load</div><div id="box"></div><div id="tap" title="Tap to show buttons"></div></div>
+<div id="ctl">
+<div class="row back"><button data-b="10">−10 s</button><button data-b="5">−5 s</button><button data-b="2">−2 s</button></div>
+<div class="row"><button id="play">Play</button><button id="pause">Pause</button><button id="sub">Subtitles</button></div>
+<div id="jog" role="slider" tabindex="0" aria-label="Fine seek, arrow keys move half a second"><div id="knob"></div><span id="off">0.0 s</span></div>
+<div><input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position"><div class="t"><span id="cur">0:00</span><span id="dur">0:00</span></div></div>
+<div class="row" id="spd"></div>
+<div class="row"><button id="mute">Volume</button><input id="vol" type="range" min="0" max="100" value="100" aria-label="Volume"></div>
+<div class="row"><button id="turn">Rotate view</button><button id="hide">Hide buttons</button></div>
+</div></div>
+<input id="sf" type="file" accept=".vtt,.srt" hidden>
+</div>
+<script>
+const $=i=>document.getElementById(i),app=$('app');
+let yt,v,ready=false,rate=1,subs=false,api;
+const msg=t=>{$('msg').textContent=t;$('msg').style.display=t?'grid':'none'};
+const now=()=>!ready?0:v?v.currentTime:yt.getCurrentTime();
+const len=()=>!ready?0:(v?v.duration:yt.getDuration())||0;
+const seek=s=>{if(!ready)return;s=Math.max(0,Math.min(s,len()||s));v?v.currentTime=s:yt.seekTo(s,true)};
+function sound(){if(!ready)return;const n=+$('vol').value;if(v)v.volume=n/100;else{yt.setVolume(n)}}
+function setRate(r){rate=r;if(ready)v?v.playbackRate=r:yt.setPlaybackRate(r);[...$('spd').children].forEach(b=>b.classList.toggle('on',+b.dataset.r===r))}
+[.25,.5,.75,1,1.25,1.5,1.75,2].forEach(r=>{const b=document.createElement('button');b.textContent=r+'×';b.dataset.r=r;b.onclick=()=>setRate(r);$('spd').append(b)});setRate(1);
+/* YouTube without its API script: drive the embed iframe by postMessage */
+function ytDirect(id,box,onReady,onError){
+ const f=document.createElement('iframe');let t=0,d=0,up=false,n=0;
+ const send=o=>f.contentWindow&&f.contentWindow.postMessage(JSON.stringify(o),'*');
+ const cmd=(func,...args)=>send({event:'command',func,args});
+ const hear=e=>{if(e.source!==f.contentWindow)return;let m;try{m=JSON.parse(e.data)}catch{return}
+  const i=m.info;if(i&&typeof i==='object'){if(i.currentTime!=null)t=i.currentTime;if(i.duration)d=i.duration}
+  if(!up){up=true;clearInterval(timer);cmd('addEventListener','onError');onReady()}
+  if(m.event==='onError')onError('YouTube refused this video (error '+m.info+'). This page was opened as: '+location.protocol+'//'+location.host+(location.protocol.startsWith('http')?'':' (not a website, so YouTube will refuse it)'))};
+ addEventListener('message',hear);
+ const timer=setInterval(()=>{send({event:'listening',id:1,channel:'widget'});if(++n>40){clearInterval(timer);onError('This viewer blocks YouTube. Open the player in Safari or Chrome from an https address.')}},250);
+ f.allow='autoplay; encrypted-media; picture-in-picture';f.referrerPolicy='strict-origin-when-cross-origin';
+ f.src='https://www.youtube.com/embed/'+id+'?enablejsapi=1&playsinline=1&controls=0&rel=0'+(location.protocol.startsWith('http')?'&origin='+encodeURIComponent(location.origin):'');
+ box.append(f);
+ return{getCurrentTime:()=>t,getDuration:()=>d,seekTo:x=>{t=x;cmd('seekTo',x,true)},playVideo:()=>cmd('playVideo'),pauseVideo:()=>cmd('pauseVideo'),
+  setVolume:x=>cmd('setVolume',x),mute:()=>cmd('mute'),unMute:()=>cmd('unMute'),setPlaybackRate:r=>cmd('setPlaybackRate',r),
+  loadModule:x=>cmd('loadModule',x),unloadModule:x=>cmd('unloadModule',x),setOption:(a,b,c)=>cmd('setOption',a,b,c),
+  destroy:()=>{clearInterval(timer);removeEventListener('message',hear);f.remove()}}}
+function load(){
+ const u=$('url').value.trim();if(!u)return;
+ const id=(u.match(/(?:youtu\.be\/|[?&]v=|\/(?:shorts|live|embed)\/)([\w-]{11})/)||[])[1];
+ if(yt){yt.destroy();yt=null}v=null;ready=false;subs=false;$('sub').classList.remove('on');$('box').innerHTML='';msg('Loading…');wake();
+ if(id&&/youtu/.test(u)){
+  yt=ytDirect(id,$('box'),()=>{ready=true;msg('');sound();setRate(rate);yt.playVideo()},msg);
+ }else{
+  v=document.createElement('video');v.playsInline=true;v.src=u;$('box').append(v);ready=true;
+  v.onloadeddata=()=>{msg('');setRate(rate)};v.onerror=()=>msg('This link is not a playable video file. Use a direct .mp4 or .webm link.');
+  sound();v.play().catch(()=>{});
+ }
+}
+$('load').onclick=load;$('url').onkeydown=e=>{if(e.key==='Enter')load()};
+$('play').onclick=()=>{if(ready)v?v.play():yt.playVideo()};
+$('pause').onclick=()=>{if(ready)v?v.pause():yt.pauseVideo()};
+document.querySelectorAll('[data-b]').forEach(b=>b.onclick=()=>seek(now()-b.dataset.b));
+$('vol').oninput=()=>{if(ready){v?v.muted=false:yt.unMute()}$('mute').classList.remove('on');sound()};
+$('mute').onclick=()=>{if(!ready)return;const m=$('mute').classList.toggle('on');v?v.muted=m:m?yt.mute():yt.unMute()};
+$('sub').onclick=()=>{
+ if(!ready)return;
+ if(v){const t=v.textTracks[v.textTracks.length-1];if(!t)return $('sf').click();subs=!subs;t.mode=subs?'showing':'hidden'}
+ else{subs=!subs;if(subs){yt.loadModule('captions');setTimeout(()=>yt.setOption('captions','track',{languageCode:'en'}),800)}else yt.unloadModule('captions')}
+ $('sub').classList.toggle('on',subs)};
+$('sf').onchange=async e=>{const f=e.target.files[0];if(!f||!v)return;let s=await f.text();if(!s.startsWith('WEBVTT'))s='WEBVTT\n\n'+s.replace(/(\d\d:\d\d:\d\d),(\d{3})/g,'$1.$2');
+ const t=document.createElement('track');t.src=URL.createObjectURL(new Blob([s],{type:'text/vtt'}));v.append(t);t.track.mode='showing';subs=true;$('sub').classList.add('on');e.target.value=''};
+let drag=false;const fmt=s=>(s>=3600?Math.floor(s/3600)+':':'')+String(Math.floor(s/60)%60).padStart(s>=3600?2:1,'0')+':'+String(Math.floor(s%60)).padStart(2,'0');
+$('seek').oninput=e=>{drag=true;$('cur').textContent=fmt(e.target.value/1000*len())};
+$('seek').onchange=e=>{seek(e.target.value/1000*len());drag=false};
+setInterval(()=>{if(!ready||drag||!v&&!yt?.getCurrentTime)return;const d=len();$('seek').value=d?now()/d*1000:0;$('cur').textContent=fmt(now());$('dur').textContent=fmt(d)},250);
+/* jog bar: offset from zero, fine near the centre, up to ±60 s at the ends */
+const jog=$('jog');let j=null,last=0;
+const pos=e=>app.classList.contains('rot')?e.clientY:e.clientX;
+jog.onpointerdown=e=>{if(!ready)return;jog.setPointerCapture(e.pointerId);j={x:pos(e),t:now(),o:0}};
+jog.onpointermove=e=>{if(!j)return;const half=jog.clientWidth/2,n=Math.max(-1,Math.min(1,(pos(e)-j.x)/half));j.o=Math.sign(n)*(n*n*50+Math.abs(n)*10);
+ $('knob').style.left=50+n*46+'%';$('off').textContent=(j.o>0?'+':'')+j.o.toFixed(1)+' s';
+ if(Date.now()-last>120){last=Date.now();seek(j.t+j.o)}};
+jog.onpointerup=jog.onpointercancel=()=>{if(!j)return;seek(j.t+j.o);j=null;$('knob').style.left='50%';$('off').textContent='0.0 s'};
+jog.onkeydown=e=>{const k={ArrowLeft:-.5,ArrowRight:.5}[e.key];if(k)seek(now()+k)};
+let turned=false;
+function layout(){app.classList.toggle('rot',turned);app.classList.toggle('wide',turned?innerHeight>innerWidth:innerWidth>innerHeight)}
+$('turn').onclick=()=>{turned=!turned;layout()};addEventListener('resize',layout);layout();
+$('hide').onclick=()=>app.classList.add('clean');$('tap').onclick=()=>app.classList.remove('clean');
+let lock;async function wake(){try{if(!lock||lock.released)lock=await navigator.wakeLock.request('screen')}catch{}}
+wake();addEventListener('pointerdown',wake);document.addEventListener('visibilitychange',()=>{if(!document.hidden)wake()});
+</script></body></html>
